@@ -896,7 +896,7 @@ const getAllProducts = {
             city_name: contact.city_name || '',
             vendor_name: (identity.business_name || contact.full_name || ''),
             business_name: identity.business_name || '',
-            vendor_address: contact.address || '',
+            vendor_address: priorityVendorIds.has(vendorId) ? contact.address || '' : '',
             vendor_mobile: priorityVendorIds.has(vendorId) ? contact.mobile || '' : ''
           };
         });
@@ -1206,7 +1206,7 @@ const getVendorProducts = {
             city_name: contact.city_name || '',
             vendor_name: (identity.business_name || contact.full_name || ''),
             business_name: identity.business_name || '',
-            vendor_address: contact.address || '',
+            vendor_address: priorityVendorIds.has(vendorId) ? contact.address || '' : '',
             vendor_mobile: priorityVendorIds.has(vendorId) ? contact.mobile || '' : ''
           };
         });
@@ -1385,7 +1385,7 @@ const getProductById = {
           productObj.url = frontendUrl + (urlSlug && subCatSlug ? `/${subCatSlug}/${urlSlug}` : '');
           productObj.vendor = {
             vendor_id: product.vendor_id,
-            vendor_address: contact.address || '',
+            vendor_address: hasActivePriorityPlan ? contact.address || '' : '',
             vendor_city_id: contact.city_id || '',
             vendor_city_name: contact.city_name || '',
             vendor_name: contact.full_name || '',
