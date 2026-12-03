@@ -218,16 +218,16 @@ const purchaseGeneralPlan = {
       return res.status(httpStatus.BAD_REQUEST).json({ message: `Cannot select more than ${plan.max_products} products for this plan.` });
     }
 
-    const totalPayable = plan.amount;
+    const totalPayable = Number(plan.amount) || 0;
 
-    // Check wallet balance (skip for demo vendor)
+    // Check wallet balance (skip for demo vendor or free plans)
     const walletService = require('../services/wallet.service');
     const isDemo = await walletService.isDemoVendor(vendor_id);
-    
-    if (!isDemo) {
+
+    if (!isDemo && totalPayable > 0) {
       const Wallet = require('../models/wallet.model');
       const wallet = await Wallet.findOne({ vendor_id });
-      
+
       if (!wallet) {
         return res.status(httpStatus.BAD_REQUEST).json({ message: 'Wallet not found. Please add money to your wallet.' });
       }
@@ -242,7 +242,7 @@ const purchaseGeneralPlan = {
       // Deduct money
       wallet.deductMoney(totalPayable, transactionId, `Purchased General Plan: ${plan.plan_type}`, {
         purpose: 'general_plan_purchase',
-        plan_id: plan._id
+        plan_id: plan._id,
       });
       await wallet.save();
     }
