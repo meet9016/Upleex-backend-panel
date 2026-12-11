@@ -6,7 +6,7 @@ const adminNotificationSchema = new mongoose.Schema(
     body: { type: String, required: true },
     type: {
       type: String,
-      enum: ['new_vendor', 'product_request', 'service_request', 'payment', 'other'],
+      enum: ['new_vendor', 'product_request', 'service_request', 'payment', 'support_chat', 'other'],
       default: 'other',
     },
     data: { type: Object, default: {} },

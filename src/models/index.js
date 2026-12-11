@@ -37,3 +37,6 @@ module.exports.Notification = require('./notification.model');
 module.exports.Setting = require('./setting.model');
 module.exports.Address = require('./address.model');
 module.exports.VendorShiprocketProfile = require('./vendorShiprocketProfile.model');
+const { SupportConversation, SupportMessage } = require('./supportChat.model');
+module.exports.SupportConversation = SupportConversation;
+module.exports.SupportMessage = SupportMessage;
