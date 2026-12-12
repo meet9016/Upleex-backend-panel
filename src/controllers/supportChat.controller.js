@@ -2,9 +2,12 @@ const httpStatus = require('http-status');
 const Joi = require('joi');
 const mongoose = require('mongoose');
 const crypto = require('crypto');
-const { SupportConversation, SupportMessage, User } = require('../models');
-const { emitToAdmin, emitToChatSession } = require('../services/socket.service');
+const { SupportConversation, SupportMessage, User, Vendor, VendorKyc } = require('../models');
+const { emitToAdmin, emitToChatSession, emitToVendor } = require('../services/socket.service');
 const { sendAdminNotification } = require('../services/adminNotification.service');
+
+const USER_POPULATE_FIELDS = 'name first_name last_name full_name email phone mobile profile_photo';
+const VENDOR_POPULATE_FIELDS = 'full_name business_name email number vendor_type isVerified';
 
 const getUserDisplayName = (user, conversation) => {
   if (user) {
@@ -18,6 +21,102 @@ const getUserDisplayName = (user, conversation) => {
     );
   }
   return conversation?.guestName || conversation?.guestPhone || conversation?.guestEmail || 'Guest User';
+};
+
+const getVendorDisplayName = (vendor, kyc, conversation) => {
+  if (vendor) {
+    return (
+      vendor.business_name ||
+      kyc?.Identity?.business_name ||
+      vendor.full_name ||
+      kyc?.ContactDetails?.full_name ||
+      vendor.email ||
+      vendor.number ||
+      'Upleex Vendor'
+    );
+  }
+  return conversation?.guestName || conversation?.guestPhone || conversation?.guestEmail || 'Upleex Vendor';
+};
+
+const buildVendorBotResponse = (rawText = '', requestAdmin = false, topic = '', kycStatus = '') => {
+  const text = rawText.toLowerCase().trim();
+
+  if (
+    requestAdmin ||
+    /\b(admin|super\s*admin|human|agent|representative|executive|live support|talk to|person|staff|call me)\b/.test(text)
+  ) {
+    return {
+      switchToAdmin: true,
+      reply:
+        "I've forwarded your conversation to our Upleex Super Admin Support team. An admin will reply to you right here shortly!",
+    };
+  }
+
+  if (
+    topic === 'kyc' ||
+    /\b(kyc|verification|verify|document|documents|pan|pancard|aadhar|aadhaar|gst|bank|cheque|reject|rejected|pending|approve|approval)\b/.test(
+      text
+    )
+  ) {
+    const normalizedStatus = String(kycStatus || '').toLowerCase();
+    let statusNote = '';
+    if (normalizedStatus === 'approved') {
+      statusNote = 'Your KYC is currently Approved. ';
+    } else if (normalizedStatus === 'rejected') {
+      statusNote =
+        'Your KYC is currently Rejected. Please review and re-upload clear PAN, Aadhaar, GST/Bank documents in the KYC section. ';
+    } else if (normalizedStatus === 'pending') {
+      statusNote = 'Your KYC status is currently Pending review. ';
+    }
+
+    return {
+      switchToAdmin: false,
+      reply: `${statusNote}For KYC verification, make sure all 5 steps (Contact Details, PAN/Aadhaar/Business Identity, Bank Details, Clear Document Photos, and Declaration) are submitted accurately. Our Super Admin team has received your KYC query and will assist you here shortly!`,
+    };
+  }
+
+  if (
+    topic === 'product_upload' ||
+    /\b(product|upload|listing|list|image|images|photo|photos|sku|price|pricing|rent|sell|category|subcategory|draft|plan|visibility|catalog)\b/.test(
+      text
+    )
+  ) {
+    return {
+      switchToAdmin: false,
+      reply:
+        'To upload a product: ensure your KYC is approved, select a Listing Plan if required, fill in Product Name, Category/Subcategory, Rent/Sell pricing, Deposit, SKU, and upload clear product images. Once submitted, our admin team reviews and approves it. Need help with a specific product? Share the Product Name or issue here and our Super Admin will reply!',
+    };
+  }
+
+  if (/\b(service|services)\b/.test(text)) {
+    return {
+      switchToAdmin: false,
+      reply:
+        'You can add services from the Service section in your sidebar (ensure an active Service Listing Plan is selected). Share any service listing query here and our Super Admin team will assist you!',
+    };
+  }
+
+  if (/\b(payout|wallet|payment|settlement|order|quote|withdraw|commission)\b/.test(text)) {
+    return {
+      switchToAdmin: false,
+      reply:
+        'For Wallet, Payout, Order, or Quote queries, please share the Order/Quote ID or transaction details here. Our Super Admin support team has received your message and will review it shortly.',
+    };
+  }
+
+  if (/^(hi|hello|hey|namaste|kem cho|hii+|good morning|good afternoon|good evening)\b/.test(text)) {
+    return {
+      switchToAdmin: false,
+      reply:
+        'Hello! Welcome to Upleex Vendor Support. Need help with KYC verification or Product Upload? Select a quick topic or type your query — our Super Admin team sees your messages in real time!',
+    };
+  }
+
+  return {
+    switchToAdmin: false,
+    reply:
+      'Thank you for messaging Upleex Vendor Support! Our Super Admin team has received your message and will reply right here shortly. You can also click "Talk to Admin" anytime for direct assistance.',
+  };
 };
 
 const buildBotResponse = (rawText = '', requestAdmin = false) => {
@@ -110,6 +209,7 @@ const findOrCreateConversation = async ({ authUser, sessionId, guestName, guestE
       if (!conversation) {
         const resolvedSessionId = sessionId || `user_${userDoc._id.toString()}`;
         conversation = await SupportConversation.create({
+          participantType: 'user',
           userId: userDoc._id,
           sessionId: resolvedSessionId,
           guestName: getUserDisplayName(userDoc),
@@ -146,6 +246,7 @@ const findOrCreateConversation = async ({ authUser, sessionId, guestName, guestE
 
   if (!conversation) {
     conversation = await SupportConversation.create({
+      participantType: 'user',
       sessionId: effectiveSessionId,
       guestName: (guestName || '').trim(),
       guestEmail: (guestEmail || '').trim().toLowerCase(),
@@ -161,21 +262,91 @@ const findOrCreateConversation = async ({ authUser, sessionId, guestName, guestE
   return { conversation, userDoc: null };
 };
 
-const formatConversationForClient = (conv) => {
+const findOrCreateVendorConversation = async ({ authUser, topic = '' }) => {
+  const vendorDoc = await Vendor.findById(authUser.id).select(VENDOR_POPULATE_FIELDS);
+  if (!vendorDoc) {
+    return { conversation: null, vendorDoc: null, kycDoc: null };
+  }
+
+  const kycDoc = await VendorKyc.findOne({
+    'ContactDetails.vendor_id': String(vendorDoc._id),
+  }).select('status Identity ContactDetails vendor_type');
+
+  let conversation = await SupportConversation.findOne({
+    vendorId: vendorDoc._id,
+    participantType: 'vendor',
+  });
+
+  const displayName = getVendorDisplayName(vendorDoc, kycDoc);
+
+  if (!conversation) {
+    conversation = await SupportConversation.create({
+      participantType: 'vendor',
+      vendorId: vendorDoc._id,
+      topic: topic || '',
+      sessionId: `vendor_${vendorDoc._id.toString()}`,
+      guestName: displayName,
+      guestEmail: vendorDoc.email || kycDoc?.ContactDetails?.email || '',
+      guestPhone: vendorDoc.number || kycDoc?.ContactDetails?.mobile || '',
+    });
+  } else {
+    let changed = false;
+    if (displayName && conversation.guestName !== displayName) {
+      conversation.guestName = displayName;
+      changed = true;
+    }
+    if (!conversation.guestEmail && (vendorDoc.email || kycDoc?.ContactDetails?.email)) {
+      conversation.guestEmail = vendorDoc.email || kycDoc?.ContactDetails?.email || '';
+      changed = true;
+    }
+    if (!conversation.guestPhone && (vendorDoc.number || kycDoc?.ContactDetails?.mobile)) {
+      conversation.guestPhone = vendorDoc.number || kycDoc?.ContactDetails?.mobile || '';
+      changed = true;
+    }
+    if (topic && conversation.topic !== topic) {
+      conversation.topic = topic;
+      changed = true;
+    }
+    if (changed) await conversation.save();
+  }
+
+  return { conversation, vendorDoc, kycDoc };
+};
+
+const formatConversationForClient = (conv, kycStatusMap = null) => {
   const obj = conv.toObject ? conv.toObject() : conv;
   const userObj = obj.userId && typeof obj.userId === 'object' ? obj.userId : null;
-  const displayName = userObj
-    ? getUserDisplayName(userObj, obj)
-    : obj.guestName || 'Guest User';
+  const vendorObj = obj.vendorId && typeof obj.vendorId === 'object' ? obj.vendorId : null;
+  const participantType = obj.participantType || (vendorObj ? 'vendor' : 'user');
+
+  const displayName =
+    participantType === 'vendor'
+      ? vendorObj
+        ? getVendorDisplayName(vendorObj, null, obj)
+        : obj.guestName || 'Upleex Vendor'
+      : userObj
+      ? getUserDisplayName(userObj, obj)
+      : obj.guestName || 'Guest User';
+
+  const vendorIdStr = vendorObj ? String(vendorObj._id) : obj.vendorId ? String(obj.vendorId) : null;
+  const kycStatus = vendorIdStr && kycStatusMap ? kycStatusMap.get(vendorIdStr) || '' : '';
 
   return {
     _id: obj._id,
+    participantType,
     sessionId: obj.sessionId,
     userId: userObj ? userObj._id : obj.userId,
     user: userObj,
+    vendorId: vendorIdStr,
+    vendor: vendorObj,
+    businessName: vendorObj?.business_name || obj.guestName || '',
+    contactName: vendorObj?.full_name || '',
+    vendorType: vendorObj?.vendor_type || '',
+    kycStatus,
+    topic: obj.topic || '',
     displayName,
-    email: userObj?.email || obj.guestEmail || '',
-    phone: userObj?.phone || userObj?.mobile || obj.guestPhone || '',
+    email: vendorObj?.email || userObj?.email || obj.guestEmail || '',
+    phone: vendorObj?.number || userObj?.phone || userObj?.mobile || obj.guestPhone || '',
     status: obj.status,
     mode: obj.mode,
     lastMessage: obj.lastMessage,
@@ -186,6 +357,53 @@ const formatConversationForClient = (conv) => {
     createdAt: obj.createdAt,
     updatedAt: obj.updatedAt,
   };
+};
+
+const getKycMapForConversations = async (conversations = []) => {
+  const vendorIds = conversations
+    .map((c) => {
+      if (c.vendorId && typeof c.vendorId === 'object' && c.vendorId._id) {
+        return String(c.vendorId._id);
+      }
+      return c.vendorId ? String(c.vendorId) : null;
+    })
+    .filter(Boolean);
+
+  const map = new Map();
+  if (vendorIds.length === 0) return map;
+
+  const kycDocs = await VendorKyc.find({
+    'ContactDetails.vendor_id': { $in: vendorIds },
+  }).select('ContactDetails.vendor_id status');
+
+  kycDocs.forEach((doc) => {
+    const vid = doc?.ContactDetails?.vendor_id;
+    if (vid) {
+      map.set(String(vid), doc.status || 'pending');
+    }
+  });
+  return map;
+};
+
+const populateConversationById = async (conversationId) => {
+  return SupportConversation.findById(conversationId)
+    .populate('userId', USER_POPULATE_FIELDS)
+    .populate('vendorId', VENDOR_POPULATE_FIELDS);
+};
+
+const emitConversationToParticipant = (conversation, event, payload) => {
+  if (!conversation) return;
+  const participantType = conversation.participantType || (conversation.vendorId ? 'vendor' : 'user');
+  if (participantType === 'vendor' && conversation.vendorId) {
+    const vid =
+      typeof conversation.vendorId === 'object' && conversation.vendorId._id
+        ? conversation.vendorId._id
+        : conversation.vendorId;
+    emitToVendor(vid, event, payload);
+    emitToChatSession(conversation.sessionId, null, event, payload);
+  } else {
+    emitToChatSession(conversation.sessionId, conversation.userId, event, payload);
+  }
 };
 
 const initChat = {
@@ -393,6 +611,247 @@ const markReadByUser = {
   },
 };
 
+const ensureVendor = (req, res) => {
+  if (!req.user || req.user.userType !== 'vendor') {
+    res.status(httpStatus.FORBIDDEN).json({
+      success: false,
+      message: 'Vendor access required',
+    });
+    return false;
+  }
+  return true;
+};
+
+const vendorInitChat = {
+  validation: {
+    body: Joi.object().keys({
+      topic: Joi.string().valid('general', 'kyc', 'product_upload', 'service_upload', 'payout_order', '').allow(null).optional(),
+    }),
+  },
+  handler: async (req, res) => {
+    if (!ensureVendor(req, res)) return;
+
+    const { topic = '' } = req.body || {};
+    const { conversation, kycDoc } = await findOrCreateVendorConversation({
+      authUser: req.user,
+      topic: topic || '',
+    });
+
+    if (!conversation) {
+      return res.status(httpStatus.NOT_FOUND).json({
+        success: false,
+        message: 'Vendor account not found',
+      });
+    }
+
+    const messages = await SupportMessage.find({ conversationId: conversation._id })
+      .sort({ createdAt: 1 })
+      .limit(200);
+
+    const populated = await populateConversationById(conversation._id);
+    const kycMap = new Map();
+    if (kycDoc) {
+      kycMap.set(String(conversation.vendorId), kycDoc.status || 'pending');
+    }
+
+    return res.status(httpStatus.OK).json({
+      success: true,
+      data: {
+        conversation: formatConversationForClient(populated, kycMap),
+        messages,
+      },
+    });
+  },
+};
+
+const getVendorMessages = {
+  handler: async (req, res) => {
+    if (!ensureVendor(req, res)) return;
+
+    const { markRead } = req.query;
+    const conversation = await SupportConversation.findOne({
+      vendorId: req.user.id,
+      participantType: 'vendor',
+    });
+
+    if (!conversation) {
+      return res.status(httpStatus.OK).json({
+        success: true,
+        data: {
+          conversation: null,
+          messages: [],
+        },
+      });
+    }
+
+    if (markRead === 'true' && conversation.unreadByUser > 0) {
+      conversation.unreadByUser = 0;
+      await conversation.save();
+    }
+
+    const messages = await SupportMessage.find({ conversationId: conversation._id })
+      .sort({ createdAt: 1 })
+      .limit(200);
+
+    const populated = await populateConversationById(conversation._id);
+    const kycMap = await getKycMapForConversations([populated]);
+
+    return res.status(httpStatus.OK).json({
+      success: true,
+      data: {
+        conversation: formatConversationForClient(populated, kycMap),
+        messages,
+      },
+    });
+  },
+};
+
+const sendVendorMessage = {
+  validation: {
+    body: Joi.object().keys({
+      message: Joi.string().trim().min(1).max(2000).required(),
+      topic: Joi.string().valid('general', 'kyc', 'product_upload', 'service_upload', 'payout_order', '').allow(null).optional(),
+      requestAdmin: Joi.boolean().optional(),
+    }),
+  },
+  handler: async (req, res) => {
+    if (!ensureVendor(req, res)) return;
+
+    const { message, topic = '', requestAdmin = false } = req.body;
+
+    const { conversation, vendorDoc, kycDoc } = await findOrCreateVendorConversation({
+      authUser: req.user,
+      topic: topic || '',
+    });
+
+    if (!conversation || !vendorDoc) {
+      return res.status(httpStatus.NOT_FOUND).json({
+        success: false,
+        message: 'Vendor account not found',
+      });
+    }
+
+    const senderName = getVendorDisplayName(vendorDoc, kycDoc, conversation);
+    const prevUnreadByAdmin = conversation.unreadByAdmin || 0;
+
+    // Infer topic from message text if not explicitly set
+    let resolvedTopic = topic || conversation.topic || '';
+    if (!resolvedTopic) {
+      const lower = message.toLowerCase();
+      if (/\b(kyc|pan|aadhar|aadhaar|gst|bank|verification|document)\b/.test(lower)) {
+        resolvedTopic = 'kyc';
+      } else if (/\b(product|upload|listing|sku|catalog|image)\b/.test(lower)) {
+        resolvedTopic = 'product_upload';
+      }
+    }
+
+    const vendorMsg = await SupportMessage.create({
+      conversationId: conversation._id,
+      senderType: 'vendor',
+      senderId: vendorDoc._id,
+      senderName,
+      topic: resolvedTopic,
+      message: message.trim(),
+      isRead: false,
+    });
+
+    conversation.status = 'open';
+    if (resolvedTopic) {
+      conversation.topic = resolvedTopic;
+    }
+    conversation.lastMessage = message.trim();
+    conversation.lastMessageBy = 'vendor';
+    conversation.lastMessageAt = vendorMsg.createdAt || new Date();
+    conversation.unreadByAdmin = prevUnreadByAdmin + 1;
+
+    let botReply = null;
+    if (requestAdmin || conversation.mode === 'bot') {
+      const botOutcome = buildVendorBotResponse(
+        message,
+        requestAdmin,
+        resolvedTopic,
+        kycDoc?.status || ''
+      );
+      if (botOutcome.switchToAdmin) {
+        conversation.mode = 'admin';
+      }
+      if (botOutcome.reply) {
+        botReply = await SupportMessage.create({
+          conversationId: conversation._id,
+          senderType: 'bot',
+          senderId: null,
+          senderName: 'Upleex Vendor Assistant',
+          topic: resolvedTopic,
+          message: botOutcome.reply,
+          isRead: true,
+        });
+      }
+    }
+
+    await conversation.save();
+
+    const populated = await populateConversationById(conversation._id);
+    const kycMap = new Map();
+    if (kycDoc) {
+      kycMap.set(String(vendorDoc._id), kycDoc.status || 'pending');
+    }
+    const formattedConv = formatConversationForClient(populated, kycMap);
+
+    emitToAdmin('support_chat_vendor_message', {
+      conversation: formattedConv,
+      message: vendorMsg,
+      botReply,
+    });
+
+    if (prevUnreadByAdmin === 0 || requestAdmin) {
+      const topicLabel =
+        resolvedTopic === 'kyc'
+          ? ' [KYC]'
+          : resolvedTopic === 'product_upload'
+          ? ' [Product Upload]'
+          : '';
+      await sendAdminNotification(
+        `Vendor Support${topicLabel}: ${formattedConv.displayName}`,
+        message.trim().slice(0, 120),
+        'vendor_support_chat',
+        {
+          conversationId: String(conversation._id),
+          vendorId: String(vendorDoc._id),
+          vendorName: formattedConv.displayName,
+          topic: resolvedTopic,
+        }
+      );
+    }
+
+    return res.status(httpStatus.CREATED).json({
+      success: true,
+      data: {
+        conversation: formattedConv,
+        vendorMessage: vendorMsg,
+        botReply,
+      },
+    });
+  },
+};
+
+const markReadByVendor = {
+  handler: async (req, res) => {
+    if (!ensureVendor(req, res)) return;
+
+    const conversation = await SupportConversation.findOne({
+      vendorId: req.user.id,
+      participantType: 'vendor',
+    });
+
+    if (conversation && conversation.unreadByUser > 0) {
+      conversation.unreadByUser = 0;
+      await conversation.save();
+    }
+
+    return res.status(httpStatus.OK).json({ success: true });
+  },
+};
+
 const ensureAdmin = (req, res) => {
   if (!req.user || req.user.userType !== 'admin') {
     res.status(httpStatus.FORBIDDEN).json({
@@ -408,24 +867,40 @@ const adminGetConversations = {
   handler: async (req, res) => {
     if (!ensureAdmin(req, res)) return;
 
-    const { search = '', status = 'all' } = req.query;
+    const { search = '', status = 'all', type = 'user', topic = 'all' } = req.query;
     const filter = {};
     if (status && status !== 'all') {
       filter.status = status;
     }
 
+    if (type === 'vendor') {
+      filter.participantType = 'vendor';
+      if (topic && topic !== 'all') {
+        filter.topic = topic;
+      }
+    } else if (type === 'user') {
+      filter.participantType = { $ne: 'vendor' };
+    }
+
     const conversations = await SupportConversation.find(filter)
-      .populate('userId', 'name first_name last_name full_name email phone mobile profile_photo')
+      .populate('userId', USER_POPULATE_FIELDS)
+      .populate('vendorId', VENDOR_POPULATE_FIELDS)
       .sort({ lastMessageAt: -1 })
       .limit(200);
 
-    let formatted = conversations.map(formatConversationForClient);
+    const kycMap = type === 'vendor' || type === 'all'
+      ? await getKycMapForConversations(conversations)
+      : null;
+
+    let formatted = conversations.map((c) => formatConversationForClient(c, kycMap));
 
     if (search && String(search).trim()) {
       const q = String(search).trim().toLowerCase();
       formatted = formatted.filter(
         (c) =>
           (c.displayName || '').toLowerCase().includes(q) ||
+          (c.businessName || '').toLowerCase().includes(q) ||
+          (c.contactName || '').toLowerCase().includes(q) ||
           (c.email || '').toLowerCase().includes(q) ||
           (c.phone || '').toLowerCase().includes(q) ||
           (c.lastMessage || '').toLowerCase().includes(q)
@@ -454,10 +929,7 @@ const adminGetConversationMessages = {
       });
     }
 
-    const conversation = await SupportConversation.findById(conversationId).populate(
-      'userId',
-      'name first_name last_name full_name email phone mobile profile_photo'
-    );
+    const conversation = await populateConversationById(conversationId);
 
     if (!conversation) {
       return res.status(httpStatus.NOT_FOUND).json({
@@ -472,7 +944,7 @@ const adminGetConversationMessages = {
     }
 
     await SupportMessage.updateMany(
-      { conversationId: conversation._id, senderType: 'user', isRead: false },
+      { conversationId: conversation._id, senderType: { $in: ['user', 'vendor'] }, isRead: false },
       { $set: { isRead: true } }
     );
 
@@ -480,9 +952,15 @@ const adminGetConversationMessages = {
       .sort({ createdAt: 1 })
       .limit(500);
 
-    const formattedConv = formatConversationForClient(conversation);
+    const kycMap = await getKycMapForConversations([conversation]);
+    const formattedConv = formatConversationForClient(conversation, kycMap);
 
-    emitToAdmin('support_chat_conversation_updated', {
+    const adminEvent =
+      formattedConv.participantType === 'vendor'
+        ? 'support_chat_vendor_conversation_updated'
+        : 'support_chat_conversation_updated';
+
+    emitToAdmin(adminEvent, {
       conversation: formattedConv,
     });
 
@@ -541,18 +1019,21 @@ const adminSendReply = {
     conversation.unreadByUser = (conversation.unreadByUser || 0) + 1;
     await conversation.save();
 
-    const populated = await SupportConversation.findById(conversation._id).populate(
-      'userId',
-      'name first_name last_name full_name email phone mobile profile_photo'
-    );
-    const formattedConv = formatConversationForClient(populated);
+    const populated = await populateConversationById(conversation._id);
+    const kycMap = await getKycMapForConversations([populated]);
+    const formattedConv = formatConversationForClient(populated, kycMap);
 
-    emitToChatSession(conversation.sessionId, conversation.userId, 'support_chat_admin_reply', {
+    emitConversationToParticipant(populated, 'support_chat_admin_reply', {
       conversation: formattedConv,
       message: adminMsg,
     });
 
-    emitToAdmin('support_chat_conversation_updated', {
+    const adminEvent =
+      formattedConv.participantType === 'vendor'
+        ? 'support_chat_vendor_conversation_updated'
+        : 'support_chat_conversation_updated';
+
+    emitToAdmin(adminEvent, {
       conversation: formattedConv,
       message: adminMsg,
     });
@@ -604,16 +1085,20 @@ const adminUpdateStatus = {
     }
     await conversation.save();
 
-    const populated = await SupportConversation.findById(conversation._id).populate(
-      'userId',
-      'name first_name last_name full_name email phone mobile profile_photo'
-    );
-    const formattedConv = formatConversationForClient(populated);
+    const populated = await populateConversationById(conversation._id);
+    const kycMap = await getKycMapForConversations([populated]);
+    const formattedConv = formatConversationForClient(populated, kycMap);
 
-    emitToChatSession(conversation.sessionId, conversation.userId, 'support_chat_status_updated', {
+    emitConversationToParticipant(populated, 'support_chat_status_updated', {
       conversation: formattedConv,
     });
-    emitToAdmin('support_chat_conversation_updated', {
+
+    const adminEvent =
+      formattedConv.participantType === 'vendor'
+        ? 'support_chat_vendor_conversation_updated'
+        : 'support_chat_conversation_updated';
+
+    emitToAdmin(adminEvent, {
       conversation: formattedConv,
     });
 
@@ -629,6 +1114,10 @@ module.exports = {
   getUserMessages,
   sendUserMessage,
   markReadByUser,
+  vendorInitChat,
+  getVendorMessages,
+  sendVendorMessage,
+  markReadByVendor,
   adminGetConversations,
   adminGetConversationMessages,
   adminSendReply,

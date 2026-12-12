@@ -34,6 +34,33 @@ router.post(
   catchAsync(supportChatController.markReadByUser.handler)
 );
 
+// Vendor Chatbot Routes
+router.post(
+  '/vendor/init',
+  auth(),
+  validate(supportChatController.vendorInitChat.validation),
+  catchAsync(supportChatController.vendorInitChat.handler)
+);
+
+router.get(
+  '/vendor/messages',
+  auth(),
+  catchAsync(supportChatController.getVendorMessages.handler)
+);
+
+router.post(
+  '/vendor/send',
+  auth(),
+  validate(supportChatController.sendVendorMessage.validation),
+  catchAsync(supportChatController.sendVendorMessage.handler)
+);
+
+router.post(
+  '/vendor/mark-read',
+  auth(),
+  catchAsync(supportChatController.markReadByVendor.handler)
+);
+
 // Admin Support Chat Routes
 router.get(
   '/admin/conversations',

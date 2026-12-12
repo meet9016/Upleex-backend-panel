@@ -139,6 +139,7 @@ const getAvailablePages = {
         {name: 'quotes', displayName: 'Quotes' },
         {name: 'contact-us', displayName: 'Contact Us' },
         {name: 'support-chat', displayName: 'Support Chat' },
+        {name: 'support-vendor', displayName: 'Support Vendor' },
         {name: 'vendor-wallets', displayName: 'Vendor Wallets' },
         {name: 'vendor-payments', displayName: 'Vendor Payments' },
         {name: 'metadata', displayName: 'Metadata' },

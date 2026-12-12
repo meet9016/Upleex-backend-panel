@@ -2,11 +2,28 @@ const mongoose = require('mongoose');
 
 const supportConversationSchema = new mongoose.Schema(
   {
+    participantType: {
+      type: String,
+      enum: ['user', 'vendor'],
+      default: 'user',
+      index: true,
+    },
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
       index: true,
+    },
+    vendorId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Vendor',
+      default: null,
+      index: true,
+    },
+    topic: {
+      type: String,
+      enum: ['general', 'kyc', 'product_upload', 'service_upload', 'payout_order', ''],
+      default: '',
     },
     sessionId: {
       type: String,
@@ -48,7 +65,7 @@ const supportConversationSchema = new mongoose.Schema(
     },
     lastMessageBy: {
       type: String,
-      enum: ['user', 'bot', 'admin'],
+      enum: ['user', 'vendor', 'bot', 'admin'],
       default: 'user',
     },
     lastMessageAt: {
@@ -80,7 +97,7 @@ const supportMessageSchema = new mongoose.Schema(
     },
     senderType: {
       type: String,
-      enum: ['user', 'bot', 'admin'],
+      enum: ['user', 'vendor', 'bot', 'admin'],
       required: true,
     },
     senderId: {
@@ -88,6 +105,11 @@ const supportMessageSchema = new mongoose.Schema(
       default: null,
     },
     senderName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    topic: {
       type: String,
       trim: true,
       default: '',
