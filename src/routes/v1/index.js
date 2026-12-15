@@ -49,6 +49,7 @@ const webhooksRoute = require('./webhooks.route');
 const topVendorsRoute = require('../vendor/topVendors.route');
 const vendorShiprocketRoute = require('./vendorShiprocket.route');
 const sitemapRoute = require('./sitemap.route');
+const supportChatRoute = require('./supportChat.route');
 const auth = require('../../middlewares/auth');
 
 const router = express.Router();
@@ -260,6 +261,10 @@ const defaultRoutes = [
   {
     path: '/vendor/shiprocket',
     route: vendorShiprocketRoute,
+  },
+  {
+    path: '/support-chat',
+    route: supportChatRoute,
   },
 ];
 

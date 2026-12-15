@@ -49,9 +49,20 @@ const init = (server) => {
 
     // Join room based on user type and ID
     socket.on('join', (data) => {
-      const { id, type } = data; // type: 'user', 'vendor', 'admin'
+      const { id, type, sessionId } = data || {}; // type: 'user', 'vendor', 'admin', 'chat_guest'
       if (!id || !type) {
         console.warn('Invalid join data:', data);
+        return;
+      }
+
+      if (sessionId) {
+        socket.join(`chat_session_${sessionId}`);
+      }
+
+      if (type === 'chat_guest') {
+        const guestRoomId = `chat_session_${id.toString()}`;
+        socket.join(guestRoomId);
+        console.log(`Socket ${socket.id} joined guest chat room: ${guestRoomId}`);
         return;
       }
 
@@ -131,10 +142,21 @@ const emitToAdmin = (event, data) => {
   }
 };
 
+const emitToChatSession = (sessionId, userId, event, data) => {
+  if (!io) return;
+  if (userId) {
+    io.to(`user_${String(userId)}`).emit(event, data);
+  }
+  if (sessionId) {
+    io.to(`chat_session_${String(sessionId)}`).emit(event, data);
+  }
+};
+
 module.exports = {
   init,
   getIO,
   emitToUser,
   emitToVendor,
   emitToAdmin,
+  emitToChatSession,
 };
