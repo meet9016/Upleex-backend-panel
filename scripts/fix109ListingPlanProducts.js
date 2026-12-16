@@ -33,8 +33,14 @@ const ListingPlanPurchase = require('../src/models/listingPlanPurchase.model');
 const APPLY_CHANGES = process.argv.includes('--apply');
 const FIX_VISIBILITY = process.argv.includes('--fix-visibility');
 const APPROVE_PENDING = process.argv.includes('--approve-pending');
-const vendorArg = process.argv.find((arg) => arg.startsWith('--vendor='));
-const TARGET_VENDOR_ID = vendorArg ? vendorArg.split('=')[1].trim() : null;
+const vendorEqArg = process.argv.find((arg) => arg.startsWith('--vendor='));
+const vendorSpaceIdx = process.argv.indexOf('--vendor');
+const rawVendorArg = vendorEqArg
+  ? vendorEqArg.split('=')[1]
+  : vendorSpaceIdx !== -1
+    ? process.argv[vendorSpaceIdx + 1]
+    : null;
+const TARGET_VENDOR_ID = rawVendorArg ? rawVendorArg.replace(/^<|>$/g, '').trim() : null;
 
 function computePlanExpireAt(purchase) {
   if (purchase.expire_at) {
@@ -117,7 +123,11 @@ async function run() {
     stillHiddenByVendor: 0,
     rejectedSkipped: 0,
     alreadyHealthy: 0,
+    unassignedDraftLeftOver: 0,
   };
+
+  // Track newly assigned IDs per vendor in-memory so dry-run also respects multiple plans per vendor
+  const vendorInMemoryAssigned = new Map();
 
   for (const purchase of purchases) {
     const vendorIdStr = String(purchase.vendor_id);
@@ -156,7 +166,8 @@ async function run() {
 
     const assignedSet = new Set(existingAssignedIds);
 
-    // Candidate products not yet assigned to this plan (prefer approved, then active/draft)
+    // Candidate products not yet assigned to this plan:
+    // Prioritize: approved first -> draft/expired (not showing) BEFORE already-active -> newest first
     const unassignedCandidates = vendorProducts
       .filter((p) => !assignedSet.has(String(p._id)))
       .filter((p) => p.status !== 'inactive')
@@ -164,9 +175,10 @@ async function run() {
         const aApproved = a.approval_status === 'approved' ? 0 : 1;
         const bApproved = b.approval_status === 'approved' ? 0 : 1;
         if (aApproved !== bApproved) return aApproved - bApproved;
-        const aActive = a.status === 'active' ? 0 : 1;
-        const bActive = b.status === 'active' ? 0 : 1;
-        return aActive - bActive;
+        const aNeedsFix = a.status === 'draft' || !a.expires_at || new Date(a.expires_at) <= now ? 0 : 1;
+        const bNeedsFix = b.status === 'draft' || !b.expires_at || new Date(b.expires_at) <= now ? 0 : 1;
+        if (aNeedsFix !== bNeedsFix) return aNeedsFix - bNeedsFix;
+        return new Date(b.createdAt) - new Date(a.createdAt);
       });
 
     // Also ensure we don't double-assign a product already covered by another active listing plan
@@ -176,9 +188,10 @@ async function run() {
       expire_at: { $gt: now },
     }).select('product_ids');
 
-    const coveredElsewhere = new Set(
-      otherActivePlans.flatMap((p) => (p.product_ids || []).map((id) => String(id)))
-    );
+    const coveredElsewhere = new Set([
+      ...otherActivePlans.flatMap((p) => (p.product_ids || []).map((id) => String(id))),
+      ...(vendorInMemoryAssigned.get(vendorIdStr) || []),
+    ]);
 
     const newlyAssignedIds = [];
     for (const candidate of unassignedCandidates) {
@@ -188,6 +201,25 @@ async function run() {
 
       assignedSet.add(cid);
       newlyAssignedIds.push(cid);
+    }
+
+    if (!vendorInMemoryAssigned.has(vendorIdStr)) {
+      vendorInMemoryAssigned.set(vendorIdStr, new Set());
+    }
+    const vendorMemSet = vendorInMemoryAssigned.get(vendorIdStr);
+    assignedSet.forEach((id) => vendorMemSet.add(id));
+
+    const remainingDraftOverflow = unassignedCandidates.filter(
+      (p) => !assignedSet.has(String(p._id)) && !coveredElsewhere.has(String(p._id)) && p.status === 'draft'
+    );
+    if (remainingDraftOverflow.length > 0) {
+      stats.unassignedDraftLeftOver += remainingDraftOverflow.length;
+      console.log(
+        `   ⚠️  ${remainingDraftOverflow.length} draft product(s) could not fit because plan limit (${maxProducts}) is full:`
+      );
+      remainingDraftOverflow.forEach((p) => {
+        console.log(`      - ${p.product_name} (${p._id}) [status=${p.status}, approval=${p.approval_status}]`);
+      });
     }
 
     if (newlyAssignedIds.length > 0) {
@@ -283,6 +315,9 @@ async function run() {
   }
   if (stats.rejectedSkipped > 0) {
     console.log(`Rejected products skipped            : ${stats.rejectedSkipped}`);
+  }
+  if (stats.unassignedDraftLeftOver > 0) {
+    console.log(`⚠️  Extra draft products beyond 7-slot limit: ${stats.unassignedDraftLeftOver}`);
   }
 
   if (!APPLY_CHANGES) {
