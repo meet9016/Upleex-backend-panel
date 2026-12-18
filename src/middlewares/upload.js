@@ -20,12 +20,15 @@ const fileFilter = (req, file, cb) => {
     "video/x-msvideo",
     "text/csv",
     "application/csv",
-    "application/vnd.ms-excel"
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   ];
-  if (allowed.includes(file.mimetype)) {
+  const ext = (file.originalname || "").toLowerCase();
+  const isSpreadsheetExt = ext.endsWith(".xlsx") || ext.endsWith(".xls") || ext.endsWith(".csv");
+  if (allowed.includes(file.mimetype) || isSpreadsheetExt) {
     cb(null, true);
   } else {
-    cb(new Error("Invalid file type. Only images (JPEG, PNG, SVG, WEBP), PDF, and videos are allowed."), false);
+    cb(new Error("Invalid file type. Only images (JPEG, PNG, SVG, WEBP), PDF, videos, and spreadsheets are allowed."), false);
   }
 };
 

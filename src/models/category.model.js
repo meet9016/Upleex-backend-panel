@@ -21,6 +21,18 @@ const seoFaqSchema = {
   answer: { type: String, default: '' },
 };
 
+const customAttributeItemTypeSchema = {
+  label: { type: String, trim: true, default: '' },
+  options: [{ type: String, trim: true }],
+};
+
+const customAttributeSchema = {
+  name: { type: String, trim: true, required: true },
+  mode: { type: String, enum: ['options', 'grouped'], default: 'options' },
+  options: [{ type: String, trim: true }],
+  item_types: [customAttributeItemTypeSchema],
+};
+
 const categorySchema = mongoose.Schema(
   {
     categories_name: {
@@ -31,6 +43,7 @@ const categorySchema = mongoose.Schema(
     image: {
       type: String,
     },
+    custom_attributes: [customAttributeSchema],
     seo_content: {
       meta_title: { type: String, default: '' },
       meta_description: { type: String, default: '' },

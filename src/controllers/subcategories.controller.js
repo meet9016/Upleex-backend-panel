@@ -3,6 +3,10 @@ const ApiError = require('../utils/ApiError');
 const Joi = require('joi');
 const mongoose = require('mongoose');
 const { Category, SubCategory } = require('../models');
+const {
+  parseCustomAttributesInput,
+  formatCustomAttributesResponse,
+} = require('../utils/customAttributes');
 const { handlePagination } = require('../utils/helper');
 const {
   uploadToExternalService,
@@ -188,6 +192,7 @@ const createSubCategory = {
       gst: Joi.number().optional().default(0),
       image: Joi.string().allow(),
       seo_content: Joi.alternatives().try(Joi.string(), Joi.object()).optional(),
+      custom_attributes: Joi.alternatives().try(Joi.string(), Joi.array()).optional(),
     }),
   },
   handler: async (req, res) => {
@@ -219,6 +224,9 @@ const createSubCategory = {
       }
 
       const seoContent = parseSeoContentInput(req.body.seo_content);
+      const customAttributes = req.body.custom_attributes !== undefined
+        ? parseCustomAttributesInput(req.body.custom_attributes)
+        : [];
 
       let parsedHsnCodes = [];
       if (req.body.hsnCodes) {
@@ -240,6 +248,7 @@ const createSubCategory = {
         gst: req.body.gst || 0,
         image: imageUrl,
         seo_content: seoContent,
+        custom_attributes: customAttributes,
       });
 
       return res.status(201).json({
@@ -254,6 +263,7 @@ const createSubCategory = {
           image: subCategory.image,
           created_at: subCategory.createdAt,
           updated_at: subCategory.updatedAt,
+          custom_attributes: formatCustomAttributesResponse(subCategory.custom_attributes),
           seo_content: formatSeoContentResponse(subCategory.seo_content),
         },
       });
@@ -302,6 +312,7 @@ const getAllSubCategories = {
           image: item.image,
           created_at: item.createdAt,
           updated_at: item.updatedAt,
+          custom_attributes: formatCustomAttributesResponse(item.custom_attributes),
           seo_content: formatSeoContentResponse(item.seo_content),
         }));
       }
@@ -338,6 +349,7 @@ const getSubCategoryById = {
         image: subCategory.image,
         created_at: subCategory.createdAt,
         updated_at: subCategory.updatedAt,
+        custom_attributes: formatCustomAttributesResponse(subCategory.custom_attributes),
         seo_content: formatSeoContentResponse(subCategory.seo_content),
       });
     } catch (error) {
@@ -358,6 +370,7 @@ const updateSubCategory = {
         gst: Joi.number().optional(),
         image: Joi.string().allow(),
         seo_content: Joi.alternatives().try(Joi.string(), Joi.object()).optional(),
+        custom_attributes: Joi.alternatives().try(Joi.string(), Joi.array()).optional(),
       })
       .prefs({ convert: true }),
   },
@@ -446,6 +459,10 @@ const updateSubCategory = {
         updateData.seo_content = parseSeoContentInput(req.body.seo_content);
       }
 
+      if (req.body.custom_attributes !== undefined) {
+        updateData.custom_attributes = parseCustomAttributesInput(req.body.custom_attributes);
+      }
+
       const subCategory = await SubCategory.findByIdAndUpdate(
         _id,
         updateData,
@@ -472,6 +489,7 @@ const updateSubCategory = {
           image: subCategory.image,
           created_at: subCategory.createdAt,
           updated_at: subCategory.updatedAt,
+          custom_attributes: formatCustomAttributesResponse(subCategory.custom_attributes),
           seo_content: formatSeoContentResponse(subCategory.seo_content),
         },
       });
