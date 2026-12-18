@@ -9,6 +9,10 @@ const {
   deleteFileFromExternalService,
 } = require('../utils/fileUpload');
 const mongoose = require('mongoose');
+const {
+  parseCustomAttributesInput,
+  formatCustomAttributesResponse,
+} = require('../utils/customAttributes');
 
 const parseLegacyBulletLine = (line) => {
   let content = String(line || '').trim().replace(/^[●•\-*]\s+/, '');
@@ -185,6 +189,7 @@ const createCategory = {
       categories_name: Joi.string().trim().required(),
       image: Joi.string().allow(),
       seo_content: Joi.alternatives().try(Joi.string(), Joi.object()).optional(),
+      custom_attributes: Joi.alternatives().try(Joi.string(), Joi.array()).optional(),
     }),
   },
   handler: async (req, res) => {
@@ -205,11 +210,15 @@ const createCategory = {
       }
 
       const seoContent = parseSeoContentInput(req.body.seo_content);
+      const customAttributes = req.body.custom_attributes !== undefined
+        ? parseCustomAttributesInput(req.body.custom_attributes)
+        : [];
 
       const category = await Category.create({
         categories_name: categories_name.trim(),
         image: imageUrl,
         seo_content: seoContent,
+        custom_attributes: customAttributes,
       });
 
       return res.status(201).json({
@@ -310,6 +319,7 @@ const getAllCategories = {
                 product_count: '0',
                 created_at: cat.createdAt,
                 updated_at: cat.updatedAt,
+                custom_attributes: formatCustomAttributesResponse(cat.custom_attributes),
                 subcategories: subcategories.map((sub) => ({
                   subcategory_id: String(sub.id || sub._id),
                   subcategory_name: sub.name || sub.subcategory_name || '',
@@ -319,6 +329,7 @@ const getAllCategories = {
                   gst: sub.gst || 0,
                   created_at: sub.createdAt,
                   updated_at: sub.updatedAt,
+                  custom_attributes: formatCustomAttributesResponse(sub.custom_attributes),
                   seo_content: formatSeoContentResponse(sub.seo_content),
                 })),
                 seo_content: formatSeoContentResponse(cat.seo_content),
@@ -341,6 +352,7 @@ const getAllCategories = {
             product_count: String(productCount),
             created_at: cat.createdAt,
             updated_at: cat.updatedAt,
+            custom_attributes: formatCustomAttributesResponse(cat.custom_attributes),
             subcategories: subcategories.map((sub) => ({
               subcategory_id: String(sub.id || sub._id),
               subcategory_name: sub.name || sub.subcategory_name || '',
@@ -350,6 +362,7 @@ const getAllCategories = {
               gst: sub.gst || 0,
               created_at: sub.createdAt,
               updated_at: sub.updatedAt,
+              custom_attributes: formatCustomAttributesResponse(sub.custom_attributes),
               seo_content: formatSeoContentResponse(sub.seo_content),
             })),
             seo_content: formatSeoContentResponse(cat.seo_content),
@@ -406,6 +419,7 @@ const getCategoryById = {
         product_count: String(productCount),
         created_at: category.createdAt,
         updated_at: category.updatedAt,
+        custom_attributes: formatCustomAttributesResponse(category.custom_attributes),
         subcategories: subcategories.map((sub) => ({
           subcategory_id: String(sub.id || sub._id),
           subcategory_name: sub.name || sub.subcategory_name || '',
@@ -415,6 +429,7 @@ const getCategoryById = {
           gst: sub.gst || 0,
           created_at: sub.createdAt,
           updated_at: sub.updatedAt,
+          custom_attributes: formatCustomAttributesResponse(sub.custom_attributes),
           seo_content: formatSeoContentResponse(sub.seo_content),
         })),
         seo_content: formatSeoContentResponse(category.seo_content),
@@ -432,6 +447,7 @@ const updateCategory = {
         categories_name: Joi.string().trim().required(),
         image: Joi.string().allow(),
         seo_content: Joi.alternatives().try(Joi.string(), Joi.object()).optional(),
+        custom_attributes: Joi.alternatives().try(Joi.string(), Joi.array()).optional(),
       })
       .prefs({ convert: true }),
   },
@@ -475,6 +491,10 @@ const updateCategory = {
 
     if (req.body.seo_content !== undefined) {
       updateData.seo_content = parseSeoContentInput(req.body.seo_content);
+    }
+
+    if (req.body.custom_attributes !== undefined) {
+      updateData.custom_attributes = parseCustomAttributesInput(req.body.custom_attributes);
     }
 
     const category = await Category.findByIdAndUpdate(_id, updateData, {
@@ -552,6 +572,77 @@ const migrateSlugs = {
   }
 };
 
+const updateCustomAttributes = {
+  validation: {
+    body: Joi.object().keys({
+      target_type: Joi.string().valid('category', 'subcategory').required(),
+      target_id: Joi.string().required(),
+      custom_attributes: Joi.alternatives().try(Joi.string(), Joi.array()).required(),
+    }),
+  },
+  handler: async (req, res) => {
+    const { target_type, target_id, custom_attributes } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(target_id)) {
+      throw new ApiError(httpStatus.BAD_REQUEST, 'Invalid target id');
+    }
+
+    const parsedAttributes = parseCustomAttributesInput(custom_attributes);
+    const Model = target_type === 'subcategory' ? SubCategory : Category;
+
+    const updated = await Model.findByIdAndUpdate(
+      target_id,
+      { $set: { custom_attributes: parsedAttributes } },
+      { new: true }
+    );
+
+    if (!updated) {
+      throw new ApiError(
+        httpStatus.NOT_FOUND,
+        target_type === 'subcategory' ? 'Subcategory not found' : 'Category not found'
+      );
+    }
+
+    return res.status(httpStatus.OK).json({
+      success: true,
+      message: 'Custom attributes updated successfully!',
+      data: formatCustomAttributesResponse(updated.custom_attributes),
+    });
+  },
+};
+
+const getCustomAttributes = {
+  handler: async (req, res) => {
+    const { category_id, sub_category_id } = req.query;
+
+    let subAttrs = [];
+    let catAttrs = [];
+
+    if (sub_category_id && mongoose.Types.ObjectId.isValid(sub_category_id)) {
+      const subDoc = await SubCategory.findById(sub_category_id).select('custom_attributes categoryId');
+      if (subDoc) {
+        subAttrs = formatCustomAttributesResponse(subDoc.custom_attributes);
+        if (!category_id && subDoc.categoryId) {
+          const catDoc = await Category.findById(subDoc.categoryId).select('custom_attributes');
+          catAttrs = formatCustomAttributesResponse(catDoc?.custom_attributes);
+        }
+      }
+    }
+
+    if (category_id && mongoose.Types.ObjectId.isValid(category_id)) {
+      const catDoc = await Category.findById(category_id).select('custom_attributes');
+      catAttrs = formatCustomAttributesResponse(catDoc?.custom_attributes);
+    }
+
+    const resolved = subAttrs.length > 0 ? subAttrs : catAttrs;
+
+    return res.status(httpStatus.OK).json({
+      success: true,
+      data: resolved,
+      source: subAttrs.length > 0 ? 'subcategory' : catAttrs.length > 0 ? 'category' : 'none',
+    });
+  },
+};
+
 module.exports = {
   createCategory,
   getAllCategories,
@@ -559,5 +650,7 @@ module.exports = {
   updateCategory,
   deleteCategory,
   bulkDeleteCategories,
-  migrateSlugs
+  migrateSlugs,
+  updateCustomAttributes,
+  getCustomAttributes,
 };

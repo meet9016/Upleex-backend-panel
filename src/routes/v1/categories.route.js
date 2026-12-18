@@ -18,6 +18,14 @@ router.get('/migrate-slugs', catchAsync(categoriesController.migrateSlugs.handle
 
 router.get('/getall', catchAsync(categoriesController.getAllCategories.handler));
 
+router.get('/custom-attributes', catchAsync(categoriesController.getCustomAttributes.handler));
+
+router.put(
+  '/custom-attributes',
+  validate(categoriesController.updateCustomAttributes.validation),
+  catchAsync(categoriesController.updateCustomAttributes.handler)
+);
+
 router.get(
   '/getById/:_id',
   catchAsync(categoriesController.getCategoryById.handler)

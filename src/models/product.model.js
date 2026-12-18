@@ -243,6 +243,11 @@ const productSchema = new mongoose.Schema(
       type: String,
       trim: true,
     }],
+    custom_attributes: [{
+      attribute_name: { type: String, trim: true, default: '' },
+      item_type: { type: String, trim: true, default: '' },
+      values: [{ type: String, trim: true }],
+    }],
   },
   {
     timestamps: true,

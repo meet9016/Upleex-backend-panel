@@ -25,6 +25,7 @@ const ListingPlanPurchase = require('../models/listingPlanPurchase.model');
 const ListingPlan = require('../models/listingPlan.model');
 const PriorityPlanPurchase = require('../models/priorityPlanPurchase.model');
 const walletService = require('../services/wallet.service');
+const { parseProductCustomAttributesInput } = require('../utils/customAttributes');
 
 const normalizeHashtags = (value) => {
   const tags = Array.isArray(value) ? value : String(value).split(',');
@@ -237,6 +238,10 @@ const createProduct = {
         Joi.array().items(Joi.string().allow('')),
         Joi.string().allow('')
       ).default([]),
+      custom_attributes: Joi.alternatives().try(
+        Joi.array(),
+        Joi.string().allow('')
+      ).optional(),
     }).prefs({ convert: true }),
   },
   handler: async (req, res) => {
@@ -263,6 +268,17 @@ const createProduct = {
         }
       } else {
         data.sizes = [];
+      }
+
+      if (data.custom_attributes !== undefined) {
+        data.custom_attributes = parseProductCustomAttributesInput(data.custom_attributes);
+        if (data.custom_attributes.length > 0 && (!data.sizes || data.sizes.length === 0)) {
+          const primaryAttr = data.custom_attributes[0];
+          data.sizes = primaryAttr.values;
+          if (!data.fashion_item_type) {
+            data.fashion_item_type = primaryAttr.item_type || primaryAttr.attribute_name || '';
+          }
+        }
       }
  
       // Automatically add vendor info from the authenticated user token
@@ -1473,6 +1489,10 @@ const updateProduct = {
           Joi.array().items(Joi.string().allow('')),
           Joi.string().allow('')
         ).default([]),
+        custom_attributes: Joi.alternatives().try(
+          Joi.array(),
+          Joi.string().allow('')
+        ).optional(),
       })
       .prefs({ convert: true }),
   },
@@ -1514,6 +1534,17 @@ const updateProduct = {
           body.sizes = body.sizes.split(',').map(size => size.trim()).filter(Boolean);
         } else if (Array.isArray(body.sizes)) {
           body.sizes = body.sizes.map(size => size.trim()).filter(Boolean);
+        }
+      }
+
+      if (body.custom_attributes !== undefined) {
+        body.custom_attributes = parseProductCustomAttributesInput(body.custom_attributes);
+        if (body.custom_attributes.length > 0 && (!body.sizes || body.sizes.length === 0)) {
+          const primaryAttr = body.custom_attributes[0];
+          body.sizes = primaryAttr.values;
+          if (!body.fashion_item_type) {
+            body.fashion_item_type = primaryAttr.item_type || primaryAttr.attribute_name || '';
+          }
         }
       }
 
