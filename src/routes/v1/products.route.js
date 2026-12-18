@@ -4,6 +4,7 @@ const auth = require('../../middlewares/auth');
 const catchAsync = require('../../utils/catchAsync');
 const upload = require('../../middlewares/upload');
 const { productsController } = require('../../controllers');
+const bulkProductController = require('../../controllers/bulkProduct.controller');
 const productApprovalController = require('../../controllers/productApproval.controller');
 
 const router = express.Router();
@@ -84,6 +85,52 @@ router.post(
   upload.none(),
   validate(productsController.bulkDeleteProducts.validation),
   catchAsync(productsController.bulkDeleteProducts.handler)
+);
+
+router.get(
+  '/bulk-template',
+  auth(),
+  catchAsync(bulkProductController.downloadBulkTemplate.handler)
+);
+
+router.post(
+  '/parse-bulk-excel',
+  auth(),
+  upload.single('file'),
+  catchAsync(bulkProductController.parseBulkExcel.handler)
+);
+
+router.post(
+  '/bulk-create',
+  auth(),
+  upload.any(),
+  catchAsync(bulkProductController.bulkCreateProducts.handler)
+);
+
+router.get(
+  '/bulk-images',
+  auth(),
+  catchAsync(bulkProductController.getBulkImages.handler)
+);
+
+router.post(
+  '/bulk-images',
+  auth(),
+  upload.array('images', 50),
+  catchAsync(bulkProductController.uploadBulkImages.handler)
+);
+
+router.post(
+  '/bulk-images/bulk-delete',
+  auth(),
+  upload.none(),
+  catchAsync(bulkProductController.bulkDeleteBulkImages.handler)
+);
+
+router.delete(
+  '/bulk-images/:id',
+  auth(),
+  catchAsync(bulkProductController.deleteBulkImage.handler)
 );
 router.post(
   '/web-vendor-product-list',
